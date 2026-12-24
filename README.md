@@ -1,48 +1,43 @@
-# Godown Stock — Simple AutoParts Inventory
+# Godown Stock — Two-Wheeler AutoParts Inventory
 
-A clean, single-page inventory app for an autoparts showroom owner to see **every item in the godown**, **mark items sold**, and **add new stock** in seconds.
+Simple, fast inventory tracker for a 3-floor two-wheeler autoparts godown:
 
-Works **both locally** (single SQLite file `data/godown.db`) **and in the cloud** on **Vercel / Netlify** using **Turso** (hosted SQLite via `@libsql/client`).
+- **1st Floor:** Honda
+- **2nd Floor:** Hero
+- **3rd Floor:** Suzuki & TVS
 
----
+Structured cleanly as **Products → Engine Type (`BS-4` / `BS-6` / `BS-7`) → Color Variants**, with each color tracking its own **Rack Number**, **Price (₹)**, and **Quantity**.
 
-## Features
-
-- **Single-Page Godown View** — Total items, total stock units, and low/out-of-stock count at a glance.
-- **Instant `− Sold` Button** — Quick tap buttons (`1, 2, 3, 5`) or custom quantity, live stock preview (`28 → 26`), blocks overselling.
-- **Instant `+ Add` Button** — Quick tap buttons (`1, 5, 10, 20`) or custom quantity to restock.
-- **Add / Edit / Delete Items** — Name, quantity, price (₹), brand, part number, category, unit, rack note, and low-stock alert level.
-- **Search, Filter & CSV Export** — Search name/part #/brand/rack, filter by category or `Low`/`Out`, export to Excel/CSV.
-- **Recent History** — Popup showing recent Sold / Added / New stock updates with timestamps and remaining balance.
-- **PC & Phone Ready** — Clean table on desktop, touch-friendly cards on mobile.
+Works locally with SQLite (`data/godown.db`) and deploys directly to **Vercel / Netlify + Turso** (`@libsql/client`).
 
 ---
 
-## Run Locally (No Cloud Account Needed)
+## Database Structure (3 Tables)
+
+- **`products`** — `floor`, `brand`, `model`, `engine_type` (`BS-4` / `BS-6` / `BS-7`), `name` (e.g., `Nose`, `Visor`, `Front Mudguard`), `unit`
+- **`product_variants`** — `product_id`, `color`, `rack`, `part_number`, `price`, `quantity`, `low_stock_at`
+- **`stock_log`** — `variant_id`, `item_name`, `action` (`SOLD` / `ADDED` / `NEW` / `EDITED`), `quantity`, `balance_after`, `note`, `created_at`
+
+*(Existing databases from the earlier single-table version migrate automatically into `products` + `product_variants` on first run.)*
+
+---
+
+## Run Locally
 
 ```powershell
 npm install
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000). Without any `.env` file, the app automatically creates `data/godown.db` with 18 sample autoparts.
+Open [http://localhost:3000](http://localhost:3000).
 
----
+## Deploy Live (Vercel / Netlify + Turso)
 
-## Deploy Live Demo Link (Vercel / Netlify + Turso — Free Tier)
+Set these environment variables:
 
-1. **Create a free database on [Turso](https://turso.tech):**
-   - Sign in → **Create Database** (e.g., `godown-stock`)
-   - Copy the **Database URL** (`libsql://...`)
-   - Click **Create Token** and copy the **Auth Token**
+```env
+TURSO_DATABASE_URL=libsql://your-db-name-your-org.turso.io
+TURSO_AUTH_TOKEN=your-turso-auth-token
+```
 
-2. **Push this project to GitHub.**
-
-3. **Import the repo on [Vercel](https://vercel.com) or [Netlify](https://netlify.com)** and add these two environment variables (see `.env.example`):
-   ```env
-   TURSO_DATABASE_URL=libsql://your-db-name-your-org.turso.io
-   TURSO_AUTH_TOKEN=your-turso-auth-token
-   ```
-   *(Optional: add `DISABLE_AUTO_SEED=true` when you want to deliver a blank database to the client.)*
-
-4. **Deploy!** Tables and sample autoparts are created automatically on the first visit, and all changes persist permanently in Turso.
+*(Optional: set `DISABLE_AUTO_SEED=true` to start with an empty database.)*

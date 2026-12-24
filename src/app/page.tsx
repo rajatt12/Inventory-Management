@@ -1,12 +1,12 @@
 import { GodownApp } from "@/components/GodownApp";
-import { getItems, getLogs, getSummary } from "@/lib/queries";
+import { getLogs, getProductsWithVariants, getSummary } from "@/lib/queries";
 
 export const dynamic = "force-dynamic";
 
 export default async function HomePage() {
-  const items = await getItems();
-  const summary = getSummary(items);
-  const logs = await getLogs(50);
+  const products = await getProductsWithVariants();
+  const summary = getSummary(products);
+  const logs = await getLogs(60);
 
-  return <GodownApp initialItems={items} initialSummary={summary} initialLogs={logs} />;
+  return <GodownApp initialProducts={products} initialSummary={summary} initialLogs={logs} />;
 }

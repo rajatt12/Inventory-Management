@@ -1,73 +1,128 @@
-import type { Row } from "@libsql/client";
 import { getDb } from "@/db";
-import { FLOORS } from "@/lib/catalog";
-import type { InventorySummary, ItemRecord, StockAction, StockLogRecord } from "@/types";
+import { ENGINE_TYPES, FLOORS } from "@/lib/catalog";
+import type {
+  InventorySummary,
+  ProductWithVariants,
+  StockAction,
+  StockLogRecord,
+  VariantRecord,
+} from "@/types";
 
-function mapItem(r: Row): ItemRecord {
-  return {
-    id: Number(r.id),
-    name: String(r.name),
-    partNumber: String(r.part_number ?? ""),
-    brand: String(r.brand ?? ""),
-    floor: String(r.floor ?? "1st Floor"),
-    category: String(r.category ?? "General"),
-    rack: String(r.rack ?? ""),
-    color: String(r.color ?? ""),
-    unit: String(r.unit ?? "pcs"),
-    price: Number(r.price ?? 0),
-    quantity: Number(r.quantity ?? 0),
-    lowStockAt: Number(r.low_stock_at ?? 5),
-    updatedAt: String(r.updated_at ?? ""),
-  };
-}
-
-export async function getItems(): Promise<ItemRecord[]> {
+export async function getProductsWithVariants(): Promise<ProductWithVariants[]> {
   const db = await getDb();
-  const res = await db.execute(
-    "SELECT * FROM items ORDER BY floor ASC, rack ASC, name ASC"
-  );
-  return res.rows.map(mapItem);
-}
 
-export async function getItemById(id: number): Promise<ItemRecord | null> {
-  const db = await getDb();
-  const res = await db.execute({
-    sql: "SELECT * FROM items WHERE id = ?",
-    args: [id],
+  const [prodRes, varRes] = await Promise.all([
+    db.execute(
+      `SELECT id, floor, brand, model, engine_type, name, unit, updated_at
+       FROM products
+       ORDER BY floor ASC, brand ASC, model ASC, engine_type ASC, name ASC`
+    ),
+    db.execute(
+      `SELECT id, product_id, color, part_number, rack, price, quantity, low_stock_at, updated_at
+       FROM product_variants
+       ORDER BY rack ASC, color ASC`
+    ),
+  ]);
+
+  const variantsByProduct = new Map<number, VariantRecord[]>();
+  for (const r of varRes.rows) {
+    const v: VariantRecord = {
+      id: Number(r.id),
+      productId: Number(r.product_id),
+      color: String(r.color ?? ""),
+      partNumber: String(r.part_number ?? ""),
+      rack: String(r.rack ?? ""),
+      price: Number(r.price ?? 0),
+      quantity: Number(r.quantity ?? 0),
+      lowStockAt: Number(r.low_stock_at ?? 3),
+      updatedAt: String(r.updated_at ?? ""),
+    };
+    const list = variantsByProduct.get(v.productId) ?? [];
+    list.push(v);
+    variantsByProduct.set(v.productId, list);
+  }
+
+  return prodRes.rows.map((r) => {
+    const id = Number(r.id);
+    const variants = variantsByProduct.get(id) ?? [];
+    const totalQty = variants.reduce((s, v) => s + v.quantity, 0);
+    const outOfStockCount = variants.filter((v) => v.quantity === 0).length;
+    const lowStockCount = variants.filter((v) => v.quantity > 0 && v.quantity <= v.lowStockAt).length;
+
+    return {
+      id,
+      floor: String(r.floor ?? "1st Floor"),
+      brand: String(r.brand ?? ""),
+      model: String(r.model ?? ""),
+      engineType: String(r.engine_type ?? ""),
+      name: String(r.name ?? ""),
+      unit: String(r.unit ?? "pcs"),
+      totalQty,
+      lowStockCount,
+      outOfStockCount,
+      variants,
+      updatedAt: String(r.updated_at ?? ""),
+    };
   });
-  return res.rows[0] ? mapItem(res.rows[0]) : null;
 }
 
-export function getSummary(items: ItemRecord[]): InventorySummary {
+export async function getProductById(id: number): Promise<ProductWithVariants | null> {
+  const all = await getProductsWithVariants();
+  return all.find((p) => p.id === id) ?? null;
+}
+
+export function getSummary(products: ProductWithVariants[]): InventorySummary {
+  let totalVariants = 0;
   let totalUnits = 0;
   let lowStockCount = 0;
   let outOfStockCount = 0;
 
-  const floorTotals = new Map<string, { items: number; units: number }>();
+  const floorMap = new Map<string, { products: number; variants: number; units: number }>();
   for (const f of FLOORS) {
-    floorTotals.set(f.id, { items: 0, units: 0 });
+    floorMap.set(f.id, { products: 0, variants: 0, units: 0 });
   }
 
-  for (const item of items) {
-    totalUnits += item.quantity;
-    if (item.quantity === 0) outOfStockCount += 1;
-    else if (item.quantity <= item.lowStockAt) lowStockCount += 1;
+  const engineMap = new Map<string, { products: number; units: number }>();
+  for (const e of ENGINE_TYPES) {
+    engineMap.set(e, { products: 0, units: 0 });
+  }
 
-    const bucket = floorTotals.get(item.floor) ?? { items: 0, units: 0 };
-    bucket.items += 1;
-    bucket.units += item.quantity;
-    floorTotals.set(item.floor, bucket);
+  for (const p of products) {
+    totalVariants += p.variants.length;
+    totalUnits += p.totalQty;
+    lowStockCount += p.lowStockCount;
+    outOfStockCount += p.outOfStockCount;
+
+    const fb = floorMap.get(p.floor) ?? { products: 0, variants: 0, units: 0 };
+    fb.products += 1;
+    fb.variants += p.variants.length;
+    fb.units += p.totalQty;
+    floorMap.set(p.floor, fb);
+
+    if (p.engineType) {
+      const eb = engineMap.get(p.engineType) ?? { products: 0, units: 0 };
+      eb.products += 1;
+      eb.units += p.totalQty;
+      engineMap.set(p.engineType, eb);
+    }
   }
 
   return {
-    totalItems: items.length,
+    totalProducts: products.length,
+    totalVariants,
     totalUnits,
     lowStockCount,
     outOfStockCount,
     floorCounts: FLOORS.map((f) => ({
       floor: f.id,
-      items: floorTotals.get(f.id)?.items ?? 0,
-      units: floorTotals.get(f.id)?.units ?? 0,
+      products: floorMap.get(f.id)?.products ?? 0,
+      variants: floorMap.get(f.id)?.variants ?? 0,
+      units: floorMap.get(f.id)?.units ?? 0,
+    })),
+    engineCounts: ENGINE_TYPES.map((e) => ({
+      engineType: e,
+      products: engineMap.get(e)?.products ?? 0,
+      units: engineMap.get(e)?.units ?? 0,
     })),
   };
 }
@@ -76,7 +131,7 @@ export async function getLogs(limit = 60): Promise<StockLogRecord[]> {
   const db = await getDb();
   const safeLimit = Math.min(Math.max(limit, 1), 200);
   const res = await db.execute({
-    sql: `SELECT id, item_id, item_name, action, quantity, balance_after, note, created_at
+    sql: `SELECT id, variant_id, item_name, action, quantity, balance_after, note, created_at
           FROM stock_log
           ORDER BY created_at DESC, id DESC
           LIMIT ?`,
@@ -85,8 +140,8 @@ export async function getLogs(limit = 60): Promise<StockLogRecord[]> {
 
   return res.rows.map((r) => ({
     id: Number(r.id),
-    itemId: r.item_id === null ? null : Number(r.item_id),
-    itemName: String(r.item_name),
+    variantId: r.variant_id === null ? null : Number(r.variant_id),
+    label: String(r.item_name),
     action: String(r.action) as StockAction,
     quantity: Number(r.quantity),
     balanceAfter: Number(r.balance_after),

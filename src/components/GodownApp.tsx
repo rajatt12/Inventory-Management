@@ -19,34 +19,40 @@ import {
 import { useMemo, useState } from "react";
 import {
   BRANDS,
+  ENGINE_TYPES,
   FLOORS,
-  FLOOR_MAP,
   PRODUCT_COLORS,
+  formatProductLabel,
   getColorSwatch,
+  getEngineBadgeClass,
   getFloorForBrand,
   type FloorId,
 } from "@/lib/catalog";
-import type { InventorySummary, ItemRecord, StockAction, StockLogRecord } from "@/types";
+import type {
+  InventorySummary,
+  ProductWithVariants,
+  StockAction,
+  StockLogRecord,
+  VariantRecord,
+} from "@/types";
 
 interface GodownAppProps {
-  initialItems: ItemRecord[];
+  initialProducts: ProductWithVariants[];
   initialSummary: InventorySummary;
   initialLogs: StockLogRecord[];
 }
 
-const DEFAULT_CATEGORIES = [
-  "Body & Panels",
-  "Brakes",
-  "Exhaust & Chrome",
-  "Filters",
-  "Oils & Fluids",
-  "Engine",
-  "Electrical",
-  "Suspension",
-  "General",
-];
+interface DraftVariantRow {
+  key: string;
+  color: string;
+  rack: string;
+  price: string;
+  quantity: string;
+  lowStockAt: string;
+  partNumber: string;
+}
 
-const UNITS = ["pcs", "set", "kit", "pair", "box", "can", "bottle", "litre"];
+const UNITS = ["pcs", "set", "pair", "kit", "box"];
 
 function formatRupees(value: number): string {
   return new Intl.NumberFormat("en-IN", {
@@ -73,22 +79,38 @@ function escapeCsv(val: unknown): string {
   return /[",\n\r]/.test(s) ? `"${s}"` : s;
 }
 
-export function GodownApp({ initialItems, initialSummary, initialLogs }: GodownAppProps) {
-  const [items, setItems] = useState<ItemRecord[]>(initialItems);
+let draftSeq = 1;
+function makeDraft(color = "", rack = "Rack 1", price = "", quantity = "0"): DraftVariantRow {
+  draftSeq += 1;
+  return {
+    key: `v-${draftSeq}`,
+    color,
+    rack,
+    price,
+    quantity,
+    lowStockAt: "3",
+    partNumber: "",
+  };
+}
+
+export function GodownApp({ initialProducts, initialSummary, initialLogs }: GodownAppProps) {
+  const [products, setProducts] = useState<ProductWithVariants[]>(initialProducts);
   const [summary, setSummary] = useState<InventorySummary>(initialSummary);
   const [logs, setLogs] = useState<StockLogRecord[]>(initialLogs);
 
   const [floorFilter, setFloorFilter] = useState<"ALL" | FloorId>("ALL");
-  const [search, setSearch] = useState("");
-  const [colorFilter, setColorFilter] = useState("ALL");
+  const [engineFilter, setEngineFilter] = useState<string>("ALL");
+  const [colorFilter, setColorFilter] = useState<string>("ALL");
   const [stockFilter, setStockFilter] = useState<"ALL" | "LOW" | "OUT">("ALL");
+  const [search, setSearch] = useState("");
 
-  // Toast notification
+  // Toast
   const [toast, setToast] = useState<{ text: string; tone: "ok" | "err" } | null>(null);
 
-  // Quick Stock Update modal (Sold / Add Stock)
+  // Stock Update Modal (Sold / Add)
   const [stockModal, setStockModal] = useState<{
-    item: ItemRecord;
+    product: ProductWithVariants;
+    variant: VariantRecord;
     action: "SOLD" | "ADDED";
   } | null>(null);
   const [stockQty, setStockQty] = useState("1");
@@ -96,24 +118,34 @@ export function GodownApp({ initialItems, initialSummary, initialLogs }: GodownA
   const [stockError, setStockError] = useState<string | null>(null);
   const [stockSaving, setStockSaving] = useState(false);
 
-  // Add / Edit Item modal
-  const [itemModalOpen, setItemModalOpen] = useState(false);
-  const [editingItem, setEditingItem] = useState<ItemRecord | null>(null);
-  const [formName, setFormName] = useState("");
-  const [formPartNo, setFormPartNo] = useState("");
-  const [formBrand, setFormBrand] = useState("Honda");
-  const [formFloor, setFormFloor] = useState<FloorId>("1st Floor");
-  const [formCategory, setFormCategory] = useState("Body & Panels");
-  const [formRack, setFormRack] = useState("Rack 1");
-  const [formColor, setFormColor] = useState("Black");
-  const [formUnit, setFormUnit] = useState("pcs");
-  const [formPrice, setFormPrice] = useState("");
-  const [formQty, setFormQty] = useState("0");
-  const [formLowAt, setFormLowAt] = useState("4");
-  const [formError, setFormError] = useState<string | null>(null);
-  const [formSaving, setFormSaving] = useState(false);
+  // Add / Edit Product Modal
+  const [productModalOpen, setProductModalOpen] = useState(false);
+  const [editingProduct, setEditingProduct] = useState<ProductWithVariants | null>(null);
+  const [pBrand, setPBrand] = useState("Suzuki");
+  const [pFloor, setPFloor] = useState<FloorId>("3rd Floor");
+  const [pModel, setPModel] = useState("");
+  const [pEngine, setPEngine] = useState("BS-6");
+  const [pName, setPName] = useState("");
+  const [pUnit, setPUnit] = useState("pcs");
+  const [pDrafts, setPDrafts] = useState<DraftVariantRow[]>([]);
+  const [pError, setPError] = useState<string | null>(null);
+  const [pSaving, setPSaving] = useState(false);
 
-  // Activity Log modal
+  // Add / Edit Single Color Variant Modal
+  const [variantModal, setVariantModal] = useState<{
+    product: ProductWithVariants;
+    variant: VariantRecord | null;
+  } | null>(null);
+  const [vColor, setVColor] = useState("Black");
+  const [vRack, setVRack] = useState("Rack 1A");
+  const [vPrice, setVPrice] = useState("");
+  const [vQty, setVQty] = useState("0");
+  const [vLowAt, setVLowAt] = useState("3");
+  const [vPartNo, setVPartNo] = useState("");
+  const [vError, setVError] = useState<string | null>(null);
+  const [vSaving, setVSaving] = useState(false);
+
+  // History Modal
   const [logOpen, setLogOpen] = useState(false);
 
   function showToast(text: string, tone: "ok" | "err" = "ok") {
@@ -124,10 +156,10 @@ export function GodownApp({ initialItems, initialSummary, initialLogs }: GodownA
   }
 
   async function refreshData() {
-    const [itemsRes, logsRes] = await Promise.all([fetch("/api/items"), fetch("/api/logs")]);
-    if (itemsRes.ok) {
-      const data = await itemsRes.json();
-      setItems(data.items);
+    const [prodRes, logsRes] = await Promise.all([fetch("/api/products"), fetch("/api/logs")]);
+    if (prodRes.ok) {
+      const data = await prodRes.json();
+      setProducts(data.products);
       setSummary(data.summary);
     }
     if (logsRes.ok) {
@@ -136,45 +168,69 @@ export function GodownApp({ initialItems, initialSummary, initialLogs }: GodownA
     }
   }
 
-  const availableColors = useMemo(() => {
-    const set = new Set<string>(items.map((i) => i.color).filter(Boolean));
+  const allColors = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of products) {
+      for (const v of p.variants) {
+        if (v.color) set.add(v.color);
+      }
+    }
     return Array.from(set).sort();
-  }, [items]);
+  }, [products]);
 
-  const filteredItems = useMemo(() => {
+  const filteredProducts = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return items.filter((item) => {
-      if (floorFilter !== "ALL" && item.floor !== floorFilter) return false;
-      if (colorFilter !== "ALL" && item.color.toLowerCase() !== colorFilter.toLowerCase()) {
-        return false;
-      }
-      if (stockFilter === "OUT" && item.quantity !== 0) return false;
-      if (stockFilter === "LOW" && !(item.quantity > 0 && item.quantity <= item.lowStockAt)) {
-        return false;
-      }
-      if (q) {
-        const hay =
-          `${item.name} ${item.partNumber} ${item.brand} ${item.floor} ${item.rack} ${item.color} ${item.category}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-  }, [items, floorFilter, colorFilter, stockFilter, search]);
+    return products
+      .filter((p) => {
+        if (floorFilter !== "ALL" && p.floor !== floorFilter) return false;
+        if (engineFilter !== "ALL" && p.engineType !== engineFilter) return false;
+        return true;
+      })
+      .map((p) => {
+        const matchingVariants = p.variants.filter((v) => {
+          if (colorFilter !== "ALL" && v.color.toLowerCase() !== colorFilter.toLowerCase()) {
+            return false;
+          }
+          if (stockFilter === "OUT" && v.quantity !== 0) return false;
+          if (stockFilter === "LOW" && !(v.quantity > 0 && v.quantity <= v.lowStockAt)) {
+            return false;
+          }
+          if (q) {
+            const hay =
+              `${p.floor} ${p.brand} ${p.model} ${p.engineType} ${p.name} ${v.color} ${v.rack} ${v.partNumber}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
 
-  // Group filtered items by floor so the 1st / 2nd / 3rd floor split is unmistakably clear
-  const groupedSections = useMemo(() => {
+        return { ...p, variants: matchingVariants };
+      })
+      .filter((p) => {
+        if (p.variants.length > 0) return true;
+        // Keep empty product visible if no variant-level filter is active
+        const noVariantFilter =
+          !q && colorFilter === "ALL" && stockFilter === "ALL";
+        return noVariantFilter;
+      });
+  }, [products, floorFilter, engineFilter, colorFilter, stockFilter, search]);
+
+  const groupedByFloor = useMemo(() => {
     const targetFloors =
       floorFilter === "ALL" ? FLOORS : FLOORS.filter((f) => f.id === floorFilter);
     return targetFloors
       .map((floor) => ({
         floor,
-        items: filteredItems.filter((item) => item.floor === floor.id),
+        products: filteredProducts.filter((p) => p.floor === floor.id),
       }))
-      .filter((section) => floorFilter !== "ALL" || section.items.length > 0);
-  }, [filteredItems, floorFilter]);
+      .filter((section) => floorFilter !== "ALL" || section.products.length > 0);
+  }, [filteredProducts, floorFilter]);
 
-  function openStockModal(item: ItemRecord, action: "SOLD" | "ADDED") {
-    setStockModal({ item, action });
+  function openStockModal(
+    product: ProductWithVariants,
+    variant: VariantRecord,
+    action: "SOLD" | "ADDED"
+  ) {
+    setStockModal({ product, variant, action });
     setStockQty("1");
     setStockNote("");
     setStockError(null);
@@ -187,13 +243,13 @@ export function GodownApp({ initialItems, initialSummary, initialLogs }: GodownA
 
     const qty = Number(stockQty);
     if (!Number.isInteger(qty) || qty <= 0) {
-      setStockError("Please enter a valid number greater than 0.");
+      setStockError("Enter a valid quantity greater than 0.");
       return;
     }
 
     setStockSaving(true);
     try {
-      const res = await fetch(`/api/items/${stockModal.item.id}/stock`, {
+      const res = await fetch(`/api/variants/${stockModal.variant.id}/stock`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -208,11 +264,10 @@ export function GodownApp({ initialItems, initialSummary, initialLogs }: GodownA
         return;
       }
       await refreshData();
-      const updated = data.item as ItemRecord;
       showToast(
         stockModal.action === "SOLD"
-          ? `Sold ${qty} × ${updated.name} (${updated.quantity} left)`
-          : `Added ${qty} × ${updated.name} (${updated.quantity} total)`
+          ? `Sold ${qty} × ${data.label} (${data.quantity} left)`
+          : `Added ${qty} × ${data.label} (${data.quantity} total)`
       );
       setStockModal(null);
     } catch {
@@ -222,137 +277,223 @@ export function GodownApp({ initialItems, initialSummary, initialLogs }: GodownA
     }
   }
 
-  function openAddItemModal() {
-    setEditingItem(null);
-    const defaultFloor: FloorId = floorFilter === "ALL" ? "1st Floor" : floorFilter;
+  function openAddProductModal() {
+    setEditingProduct(null);
+    const defaultFloor: FloorId = floorFilter === "ALL" ? "3rd Floor" : floorFilter;
     const defaultBrand =
-      defaultFloor === "2nd Floor" ? "Hero" : defaultFloor === "3rd Floor" ? "Suzuki" : "Honda";
-    setFormName("");
-    setFormPartNo("");
-    setFormBrand(defaultBrand);
-    setFormFloor(defaultFloor);
-    setFormCategory("Body & Panels");
-    setFormRack("Rack 1");
-    setFormColor("Black");
-    setFormUnit("pcs");
-    setFormPrice("");
-    setFormQty("0");
-    setFormLowAt("4");
-    setFormError(null);
-    setItemModalOpen(true);
+      defaultFloor === "1st Floor" ? "Honda" : defaultFloor === "2nd Floor" ? "Hero" : "Suzuki";
+    setPBrand(defaultBrand);
+    setPFloor(defaultFloor);
+    setPModel("");
+    setPEngine(engineFilter === "ALL" ? "BS-6" : engineFilter);
+    setPName("");
+    setPUnit("pcs");
+    setPDrafts([makeDraft("Black", "Rack 1A", "", "0")]);
+    setPError(null);
+    setProductModalOpen(true);
   }
 
-  function openEditItemModal(item: ItemRecord) {
-    setEditingItem(item);
-    setFormName(item.name);
-    setFormPartNo(item.partNumber);
-    setFormBrand(item.brand || "Honda");
-    setFormFloor(
-      item.floor === "2nd Floor" || item.floor === "3rd Floor" ? item.floor : "1st Floor"
+  function openEditProductModal(p: ProductWithVariants) {
+    setEditingProduct(p);
+    setPBrand(p.brand);
+    setPFloor(
+      p.floor === "2nd Floor" || p.floor === "3rd Floor" ? p.floor : "1st Floor"
     );
-    setFormCategory(item.category);
-    setFormRack(item.rack || "Rack 1");
-    setFormColor(item.color);
-    setFormUnit(item.unit);
-    setFormPrice(String(item.price));
-    setFormQty(String(item.quantity));
-    setFormLowAt(String(item.lowStockAt));
-    setFormError(null);
-    setItemModalOpen(true);
+    setPModel(p.model);
+    setPEngine(p.engineType);
+    setPName(p.name);
+    setPUnit(p.unit);
+    setPDrafts([]);
+    setPError(null);
+    setProductModalOpen(true);
   }
 
-  function handleBrandChange(nextBrand: string) {
-    setFormBrand(nextBrand);
-    if (nextBrand !== "Other") {
-      setFormFloor(getFloorForBrand(nextBrand));
+  function toggleQuickColorDraft(colorName: string) {
+    setPDrafts((prev) => {
+      const idx = prev.findIndex((d) => d.color.toLowerCase() === colorName.toLowerCase());
+      if (idx >= 0) {
+        return prev.length > 1 ? prev.filter((_, i) => i !== idx) : prev;
+      }
+      const last = prev[prev.length - 1];
+      return [...prev, makeDraft(colorName, last?.rack || "Rack 1A", last?.price || "", "0")];
+    });
+  }
+
+  async function handleSaveProduct(e: React.FormEvent) {
+    e.preventDefault();
+    setPError(null);
+    setPSaving(true);
+    try {
+      if (editingProduct) {
+        const res = await fetch(`/api/products/${editingProduct.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            floor: pFloor,
+            brand: pBrand,
+            model: pModel.trim(),
+            engineType: pEngine.trim(),
+            name: pName.trim(),
+            unit: pUnit,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) return setPError(data.error ?? "Failed to update product.");
+        await refreshData();
+        setProductModalOpen(false);
+        showToast(`Updated ${formatProductLabel({ brand: pBrand, model: pModel, engineType: pEngine, name: pName })}`);
+      } else {
+        const variants = pDrafts.map((d) => ({
+          color: d.color.trim(),
+          rack: d.rack.trim(),
+          price: Number(d.price || 0),
+          quantity: Number(d.quantity || 0),
+          lowStockAt: Number(d.lowStockAt || 3),
+          partNumber: d.partNumber.trim(),
+        }));
+        const res = await fetch("/api/products", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            floor: pFloor,
+            brand: pBrand,
+            model: pModel.trim(),
+            engineType: pEngine.trim(),
+            name: pName.trim(),
+            unit: pUnit,
+            variants,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) return setPError(data.error ?? "Failed to add product.");
+        await refreshData();
+        setProductModalOpen(false);
+        showToast(`Added ${variants.length} color(s) for ${pBrand} ${pModel} ${pEngine} ${pName}`);
+      }
+    } catch {
+      setPError("Network error. Please try again.");
+    } finally {
+      setPSaving(false);
     }
   }
 
-  async function handleSaveItem(e: React.FormEvent) {
+  async function handleDeleteProduct(p: ProductWithVariants) {
+    const label = formatProductLabel(p);
+    if (!confirm(`Delete "${label}" and all ${p.variants.length} color variant(s)?`)) return;
+    const res = await fetch(`/api/products/${p.id}`, { method: "DELETE" });
+    if (!res.ok) return showToast("Could not delete product.", "err");
+    await refreshData();
+    showToast(`Deleted "${label}"`);
+  }
+
+  function openAddVariantModal(product: ProductWithVariants) {
+    const last = product.variants[product.variants.length - 1];
+    setVariantModal({ product, variant: null });
+    setVColor("");
+    setVRack(last?.rack || "Rack 1A");
+    setVPrice(last ? String(last.price) : "");
+    setVQty("0");
+    setVLowAt(last ? String(last.lowStockAt) : "3");
+    setVPartNo("");
+    setVError(null);
+  }
+
+  function openEditVariantModal(product: ProductWithVariants, variant: VariantRecord) {
+    setVariantModal({ product, variant });
+    setVColor(variant.color);
+    setVRack(variant.rack);
+    setVPrice(String(variant.price));
+    setVQty(String(variant.quantity));
+    setVLowAt(String(variant.lowStockAt));
+    setVPartNo(variant.partNumber);
+    setVError(null);
+  }
+
+  async function handleSaveVariant(e: React.FormEvent) {
     e.preventDefault();
-    setFormError(null);
-    setFormSaving(true);
+    if (!variantModal) return;
+    setVError(null);
+    setVSaving(true);
     try {
       const payload = {
-        name: formName.trim(),
-        partNumber: formPartNo.trim(),
-        brand: formBrand.trim(),
-        floor: formFloor,
-        category: formCategory,
-        rack: formRack.trim(),
-        color: formColor.trim(),
-        unit: formUnit,
-        price: Number(formPrice || 0),
-        quantity: Number(formQty || 0),
-        lowStockAt: Number(formLowAt || 0),
+        color: vColor.trim(),
+        rack: vRack.trim(),
+        price: Number(vPrice || 0),
+        quantity: Number(vQty || 0),
+        lowStockAt: Number(vLowAt || 3),
+        partNumber: vPartNo.trim(),
       };
-
-      const res = await fetch(editingItem ? `/api/items/${editingItem.id}` : "/api/items", {
-        method: editingItem ? "PATCH" : "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
+      const isEdit = Boolean(variantModal.variant);
+      const res = await fetch(
+        isEdit
+          ? `/api/variants/${variantModal.variant!.id}`
+          : `/api/products/${variantModal.product.id}/variants`,
+        {
+          method: isEdit ? "PATCH" : "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        }
+      );
       const data = await res.json();
-      if (!res.ok) {
-        setFormError(data.error ?? "Failed to save item.");
-        return;
-      }
+      if (!res.ok) return setVError(data.error ?? "Failed to save color variant.");
       await refreshData();
-      setItemModalOpen(false);
+      setVariantModal(null);
       showToast(
-        editingItem
-          ? `Updated "${payload.name}"`
-          : `Added "${payload.name}" to ${payload.floor} · ${payload.rack}`
+        isEdit
+          ? `Updated ${payload.color}`
+          : `Added ${payload.color} to ${formatProductLabel(variantModal.product)}`
       );
     } catch {
-      setFormError("Network error. Please try again.");
+      setVError("Network error. Please try again.");
     } finally {
-      setFormSaving(false);
+      setVSaving(false);
     }
   }
 
-  async function handleDeleteItem(item: ItemRecord) {
-    if (!confirm(`Delete "${item.name}" from ${item.floor} (${item.rack})?`)) return;
-    const res = await fetch(`/api/items/${item.id}`, { method: "DELETE" });
-    if (!res.ok) {
-      showToast("Could not delete item.", "err");
-      return;
-    }
+  async function handleDeleteVariant(product: ProductWithVariants, v: VariantRecord) {
+    if (!confirm(`Delete "${v.color}" from ${formatProductLabel(product)}?`)) return;
+    const res = await fetch(`/api/variants/${v.id}`, { method: "DELETE" });
+    if (!res.ok) return showToast("Could not delete color.", "err");
     await refreshData();
-    showToast(`Deleted "${item.name}"`);
+    showToast(`Removed ${v.color}`);
   }
 
   function handleExportCsv() {
     const headers = [
       "Floor",
-      "Rack No.",
       "Brand",
-      "Item Name",
+      "Model",
+      "Engine Type",
+      "Part Name",
       "Color",
+      "Rack No.",
       "Part Number",
-      "Category",
       "Quantity",
       "Unit",
       "Price (INR)",
       "Status",
     ];
-    const rows = filteredItems.map((i) => {
-      const status =
-        i.quantity === 0 ? "Out of Stock" : i.quantity <= i.lowStockAt ? "Low Stock" : "In Stock";
-      return [
-        i.floor,
-        i.rack,
-        i.brand,
-        i.name,
-        i.color,
-        i.partNumber,
-        i.category,
-        i.quantity,
-        i.unit,
-        i.price,
-        status,
-      ];
-    });
+    const rows: unknown[][] = [];
+    for (const p of filteredProducts) {
+      for (const v of p.variants) {
+        const status =
+          v.quantity === 0 ? "Out of Stock" : v.quantity <= v.lowStockAt ? "Low Stock" : "In Stock";
+        rows.push([
+          p.floor,
+          p.brand,
+          p.model,
+          p.engineType,
+          p.name,
+          v.color,
+          v.rack,
+          v.partNumber,
+          v.quantity,
+          p.unit,
+          v.price,
+          status,
+        ]);
+      }
+    }
     const csv = [headers, ...rows].map((row) => row.map(escapeCsv).join(",")).join("\r\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
@@ -365,13 +506,13 @@ export function GodownApp({ initialItems, initialSummary, initialLogs }: GodownA
 
   const previewNextQty = stockModal
     ? stockModal.action === "SOLD"
-      ? stockModal.item.quantity - (Number(stockQty) || 0)
-      : stockModal.item.quantity + (Number(stockQty) || 0)
+      ? stockModal.variant.quantity - (Number(stockQty) || 0)
+      : stockModal.variant.quantity + (Number(stockQty) || 0)
     : 0;
 
   return (
-    <div className="min-h-screen bg-slate-50 pb-12">
-      {/* Top Header */}
+    <div className="min-h-screen bg-slate-50 pb-14">
+      {/* Header */}
       <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
           <div className="flex items-center gap-3">
@@ -397,18 +538,18 @@ export function GodownApp({ initialItems, initialSummary, initialLogs }: GodownA
             </button>
             <button
               type="button"
-              onClick={openAddItemModal}
+              onClick={openAddProductModal}
               className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-slate-800 sm:px-4 sm:text-sm"
             >
               <Plus className="h-4 w-4" />
-              Add Item
+              Add Product
             </button>
           </div>
         </div>
       </header>
 
       <main className="mx-auto max-w-6xl space-y-5 px-4 py-5 sm:px-6 sm:py-6">
-        {/* Toast Message */}
+        {/* Toast */}
         {toast && (
           <div
             className={`fixed bottom-5 right-5 z-50 flex items-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold shadow-xl ${
@@ -424,7 +565,10 @@ export function GodownApp({ initialItems, initialSummary, initialLogs }: GodownA
         <div className="grid grid-cols-3 gap-3 sm:gap-4">
           <button
             type="button"
-            onClick={() => setStockFilter("ALL")}
+            onClick={() => {
+              setStockFilter("ALL");
+              setEngineFilter("ALL");
+            }}
             className={`rounded-xl border bg-white p-3.5 text-left shadow-sm transition sm:p-5 ${
               stockFilter === "ALL"
                 ? "border-slate-900 ring-1 ring-slate-900"
@@ -433,12 +577,15 @@ export function GodownApp({ initialItems, initialSummary, initialLogs }: GodownA
           >
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 sm:text-xs">
-                Total Items
+                Products
               </span>
               <Package className="hidden h-4 w-4 text-slate-400 sm:block" />
             </div>
-            <div className="mt-1.5 text-2xl font-extrabold text-slate-900 tabular-nums sm:text-3xl">
-              {summary.totalItems}
+            <div className="mt-1 text-2xl font-extrabold text-slate-900 tabular-nums sm:text-3xl">
+              {summary.totalProducts}
+            </div>
+            <div className="text-[11px] text-slate-500 tabular-nums">
+              {summary.totalVariants} colors
             </div>
           </button>
 
@@ -449,9 +596,10 @@ export function GodownApp({ initialItems, initialSummary, initialLogs }: GodownA
               </span>
               <Warehouse className="hidden h-4 w-4 text-amber-600 sm:block" />
             </div>
-            <div className="mt-1.5 text-2xl font-extrabold text-amber-950 tabular-nums sm:text-3xl">
+            <div className="mt-1 text-2xl font-extrabold text-amber-950 tabular-nums sm:text-3xl">
               {summary.totalUnits}
             </div>
+            <div className="text-[11px] text-amber-800">All floors</div>
           </div>
 
           <button
@@ -471,154 +619,191 @@ export function GodownApp({ initialItems, initialSummary, initialLogs }: GodownA
               </span>
               <AlertTriangle className="hidden h-4 w-4 text-red-500 sm:block" />
             </div>
-            <div className="mt-1.5 text-2xl font-extrabold text-red-900 tabular-nums sm:text-3xl">
+            <div className="mt-1 text-2xl font-extrabold text-red-900 tabular-nums sm:text-3xl">
               {summary.lowStockCount + summary.outOfStockCount}
+            </div>
+            <div className="text-[11px] text-red-700 tabular-nums">
+              {summary.outOfStockCount} out of stock
             </div>
           </button>
         </div>
 
-        {/* Floor Bifurcation Tabs */}
+        {/* Floor Tabs */}
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
           <button
             type="button"
             onClick={() => setFloorFilter("ALL")}
-            className={`flex items-center justify-between rounded-xl border px-3.5 py-3 text-left transition ${
+            className={`rounded-xl border px-3.5 py-3 text-left transition ${
               floorFilter === "ALL"
                 ? "border-slate-900 bg-slate-900 text-white shadow-sm"
                 : "border-slate-200 bg-white text-slate-700 hover:border-slate-300"
             }`}
           >
-            <div>
-              <div className="flex items-center gap-1.5 text-xs font-bold sm:text-sm">
-                <Layers className="h-4 w-4 opacity-80" />
-                All Floors
-              </div>
-              <div
-                className={`mt-0.5 text-[11px] tabular-nums ${
-                  floorFilter === "ALL" ? "text-slate-300" : "text-slate-500"
-                }`}
-              >
-                {summary.totalItems} items · {summary.totalUnits} qty
-              </div>
+            <div className="flex items-center gap-1.5 text-xs font-bold sm:text-sm">
+              <Layers className="h-4 w-4 opacity-80" />
+              All Floors
+            </div>
+            <div
+              className={`mt-0.5 text-[11px] tabular-nums ${
+                floorFilter === "ALL" ? "text-slate-300" : "text-slate-500"
+              }`}
+            >
+              {summary.totalProducts} parts · {summary.totalUnits} qty
             </div>
           </button>
 
           {FLOORS.map((floor) => {
-            const counts = summary.floorCounts.find((c) => c.floor === floor.id);
+            const c = summary.floorCounts.find((fc) => fc.floor === floor.id);
             const active = floorFilter === floor.id;
             return (
               <button
                 key={floor.id}
                 type="button"
                 onClick={() => setFloorFilter(floor.id)}
-                className={`flex items-center justify-between rounded-xl border px-3.5 py-3 text-left transition ${
+                className={`rounded-xl border px-3.5 py-3 text-left transition ${
                   active
                     ? floor.activeTabClass
                     : "border-slate-200 bg-white text-slate-800 hover:border-slate-300"
                 }`}
               >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 text-xs font-bold sm:text-sm">
-                    <span
-                      className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
-                      style={{
-                        backgroundColor: active ? "#ffffff" : floor.dotColor,
-                        opacity: active ? 0.9 : 1,
-                      }}
-                    />
-                    <span className="truncate">{floor.shortLabel}</span>
-                  </div>
-                  <div
-                    className={`mt-0.5 text-[11px] tabular-nums ${
-                      active ? "opacity-90" : "text-slate-500"
-                    }`}
-                  >
-                    {counts?.items ?? 0} items · {counts?.units ?? 0} qty
-                  </div>
+                <div className="flex items-center gap-1.5 text-xs font-bold sm:text-sm">
+                  <span
+                    className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
+                    style={{ backgroundColor: active ? "#ffffff" : floor.dotColor }}
+                  />
+                  <span className="truncate">{floor.shortLabel}</span>
+                </div>
+                <div
+                  className={`mt-0.5 text-[11px] tabular-nums ${
+                    active ? "opacity-90" : "text-slate-500"
+                  }`}
+                >
+                  {c?.products ?? 0} parts · {c?.units ?? 0} qty
                 </div>
               </button>
             );
           })}
         </div>
 
-        {/* Search & Filters */}
-        <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm sm:flex-row sm:items-center">
-          <div className="relative flex-1">
-            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-            <input
-              type="text"
-              placeholder="Search part name, rack no., color, brand, or part number…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-8 text-sm focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-500/20"
-            />
-            {search && (
-              <button
-                type="button"
-                onClick={() => setSearch("")}
-                className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-700"
-                aria-label="Clear search"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              value={colorFilter}
-              onChange={(e) => setColorFilter(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-amber-500 focus:outline-none"
-            >
-              <option value="ALL">All Colors</option>
-              {availableColors.map((col) => (
-                <option key={col} value={col}>
-                  {col}
-                </option>
-              ))}
-            </select>
-
-            <div className="inline-flex overflow-hidden rounded-lg border border-slate-300 text-xs font-semibold">
-              {(["ALL", "LOW", "OUT"] as const).map((tab) => (
+        {/* Search + Engine (BS) Pills + Color + Status */}
+        <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+            <div className="relative flex-1">
+              <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+              <input
+                type="text"
+                placeholder="Search model (Access, Activa), part (Nose, Visor), BS-6, rack, or color…"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-8 text-sm focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-500/20"
+              />
+              {search && (
                 <button
-                  key={tab}
                   type="button"
-                  onClick={() => setStockFilter(tab)}
-                  className={`px-3 py-2 transition ${
-                    stockFilter === tab
-                      ? "bg-slate-900 text-white"
-                      : "bg-white text-slate-600 hover:bg-slate-50"
-                  }`}
+                  onClick={() => setSearch("")}
+                  className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-700"
+                  aria-label="Clear search"
                 >
-                  {tab === "ALL" ? "All" : tab === "LOW" ? "Low" : "Out"}
+                  <X className="h-4 w-4" />
                 </button>
-              ))}
+              )}
             </div>
 
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={colorFilter}
+                onChange={(e) => setColorFilter(e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-amber-500 focus:outline-none"
+              >
+                <option value="ALL">All Colors</option>
+                {allColors.map((col) => (
+                  <option key={col} value={col}>
+                    {col}
+                  </option>
+                ))}
+              </select>
+
+              <div className="inline-flex overflow-hidden rounded-lg border border-slate-300 text-xs font-semibold">
+                {(["ALL", "LOW", "OUT"] as const).map((tab) => (
+                  <button
+                    key={tab}
+                    type="button"
+                    onClick={() => setStockFilter(tab)}
+                    className={`px-3 py-2 transition ${
+                      stockFilter === tab
+                        ? "bg-slate-900 text-white"
+                        : "bg-white text-slate-600 hover:bg-slate-50"
+                    }`}
+                  >
+                    {tab === "ALL" ? "All" : tab === "LOW" ? "Low" : "Out"}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                title="Export stock list to CSV / Excel"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <Download className="h-4 w-4" />
+                <span className="hidden sm:inline">CSV</span>
+              </button>
+            </div>
+          </div>
+
+          {/* BS Engine Type Filter Pills */}
+          <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2.5">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              Engine Type:
+            </span>
             <button
               type="button"
-              onClick={handleExportCsv}
-              title="Export stock list to CSV / Excel"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              onClick={() => setEngineFilter("ALL")}
+              className={`rounded-full px-3 py-1 text-xs font-bold transition ${
+                engineFilter === "ALL"
+                  ? "bg-slate-900 text-white"
+                  : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+              }`}
             >
-              <Download className="h-4 w-4" />
-              <span className="hidden sm:inline">CSV</span>
+              All BS
             </button>
+            {ENGINE_TYPES.map((et) => {
+              const ec = summary.engineCounts.find((x) => x.engineType === et);
+              const active = engineFilter === et;
+              return (
+                <button
+                  key={et}
+                  type="button"
+                  onClick={() => setEngineFilter(et)}
+                  className={`rounded-full px-3 py-1 text-xs font-bold transition tabular-nums ${
+                    active
+                      ? "bg-violet-600 text-white shadow-sm"
+                      : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                  }`}
+                >
+                  {et} <span className="opacity-70">({ec?.units ?? 0})</span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        {/* Grouped Floor Sections */}
-        {groupedSections.length === 0 ? (
+        {/* Grouped by Floor → Product Cards → Color Variant Rows */}
+        {groupedByFloor.length === 0 ? (
           <div className="rounded-xl border border-slate-200 bg-white px-5 py-12 text-center text-sm text-slate-500 shadow-sm">
-            No matching items found. Try clearing filters or click <strong>Add Item</strong>.
+            No matching products found. Try clearing filters or click <strong>Add Product</strong>.
           </div>
         ) : (
           <div className="space-y-6">
-            {groupedSections.map(({ floor, items: floorItems }) => {
-              const floorUnits = floorItems.reduce((s, i) => s + i.quantity, 0);
+            {groupedByFloor.map(({ floor, products: floorProducts }) => {
+              const floorUnits = floorProducts.reduce(
+                (s, p) => s + p.variants.reduce((vs, v) => vs + v.quantity, 0),
+                0
+              );
               return (
                 <section key={floor.id} className="space-y-3">
-                  {/* Floor Section Header */}
+                  {/* Floor Header */}
                   <div
                     className={`flex items-center justify-between rounded-xl border px-4 py-2.5 ${floor.headerClass}`}
                   >
@@ -630,246 +815,173 @@ export function GodownApp({ initialItems, initialSummary, initialLogs }: GodownA
                       <h2 className="text-sm font-extrabold tracking-tight">{floor.label}</h2>
                     </div>
                     <div className="text-xs font-bold tabular-nums opacity-85">
-                      {floorItems.length} item{floorItems.length === 1 ? "" : "s"} · {floorUnits}{" "}
-                      units
+                      {floorProducts.length} product{floorProducts.length === 1 ? "" : "s"} ·{" "}
+                      {floorUnits} units
                     </div>
                   </div>
 
-                  {floorItems.length === 0 ? (
+                  {floorProducts.length === 0 ? (
                     <div className="rounded-xl border border-slate-200 bg-white px-5 py-10 text-center text-sm text-slate-500">
-                      No matching items on {floor.label}.
+                      No matching products on {floor.label}.
                     </div>
                   ) : (
-                    <>
-                      {/* Desktop Table */}
-                      <div className="hidden overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm md:block">
-                        <table className="w-full text-left text-sm">
-                          <thead className="border-b border-slate-200 bg-slate-50 text-[11px] uppercase tracking-wider text-slate-500">
-                            <tr>
-                              <th className="px-4 py-2.5 font-semibold">Rack No.</th>
-                              <th className="px-4 py-2.5 font-semibold">Item / Brand / Part #</th>
-                              <th className="px-3 py-2.5 font-semibold">Color</th>
-                              <th className="px-3 py-2.5 text-right font-semibold">Price</th>
-                              <th className="px-4 py-2.5 text-center font-semibold">Stock Left</th>
-                              <th className="px-4 py-2.5 text-right font-semibold">Update Stock</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-100">
-                            {floorItems.map((item) => {
-                              const isOut = item.quantity === 0;
-                              const isLow = item.quantity > 0 && item.quantity <= item.lowStockAt;
-                              const swatch = getColorSwatch(item.color);
-                              return (
-                                <tr
-                                  key={item.id}
-                                  className="hover:bg-slate-50/80"
-                                  style={{
-                                    borderLeft: swatch
-                                      ? `4px solid ${swatch.hex}`
-                                      : "4px solid #e2e8f0",
-                                  }}
-                                >
-                                  <td className="px-4 py-3.5 align-middle">
-                                    <span className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 font-mono text-xs font-bold text-white shadow-sm">
-                                      <MapPin className="h-3 w-3 text-amber-400" />
-                                      {item.rack || "—"}
-                                    </span>
-                                  </td>
-
-                                  <td className="px-4 py-3.5">
-                                    <div className="font-semibold text-slate-900">{item.name}</div>
-                                    <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                                      {item.brand && (
-                                        <span className="font-semibold text-slate-700">
-                                          {item.brand}
-                                        </span>
-                                      )}
-                                      {item.partNumber && (
-                                        <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-600">
-                                          {item.partNumber}
-                                        </span>
-                                      )}
-                                      <span className="text-slate-400">{item.category}</span>
-                                    </div>
-                                  </td>
-
-                                  <td className="px-3 py-3.5">
-                                    <ColorBadge color={item.color} />
-                                  </td>
-
-                                  <td className="px-3 py-3.5 text-right text-sm font-medium text-slate-800 tabular-nums">
-                                    {formatRupees(item.price)}
-                                  </td>
-
-                                  <td className="px-4 py-3.5 text-center">
-                                    <div
-                                      className={`inline-flex min-w-[74px] flex-col items-center rounded-lg px-2.5 py-1 ${
-                                        isOut
-                                          ? "bg-red-50 text-red-700 ring-1 ring-inset ring-red-200"
-                                          : isLow
-                                          ? "bg-amber-50 text-amber-900 ring-1 ring-inset ring-amber-200"
-                                          : "bg-emerald-50 text-emerald-800 ring-1 ring-inset ring-emerald-200"
-                                      }`}
+                    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                      {floorProducts.map((product) => {
+                        const shownTotal = product.variants.reduce((s, v) => s + v.quantity, 0);
+                        return (
+                          <div
+                            key={product.id}
+                            className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm"
+                          >
+                            {/* Product Card Header */}
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/70 px-4 py-3">
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-sm font-extrabold text-slate-900">
+                                    {product.brand} {product.model}
+                                  </span>
+                                  {product.engineType && (
+                                    <span
+                                      className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ring-1 ring-inset ${getEngineBadgeClass(
+                                        product.engineType
+                                      )}`}
                                     >
-                                      <span className="text-base font-extrabold leading-tight tabular-nums">
-                                        {item.quantity}
-                                      </span>
-                                      <span className="text-[10px] font-semibold uppercase leading-tight opacity-80">
-                                        {isOut ? "Out" : isLow ? `Low · ${item.unit}` : item.unit}
-                                      </span>
-                                    </div>
-                                  </td>
-
-                                  <td className="px-4 py-3.5">
-                                    <div className="flex items-center justify-end gap-2">
-                                      <button
-                                        type="button"
-                                        disabled={item.quantity === 0}
-                                        onClick={() => openStockModal(item, "SOLD")}
-                                        className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-rose-500 disabled:bg-slate-200 disabled:text-slate-400"
-                                      >
-                                        <Minus className="h-3.5 w-3.5" />
-                                        Sold
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => openStockModal(item, "ADDED")}
-                                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-500"
-                                      >
-                                        <Plus className="h-3.5 w-3.5" />
-                                        Add
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => openEditItemModal(item)}
-                                        title="Edit item"
-                                        className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-800"
-                                      >
-                                        <Pencil className="h-4 w-4" />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleDeleteItem(item)}
-                                        title="Delete item"
-                                        className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                                      >
-                                        <Trash2 className="h-4 w-4" />
-                                      </button>
-                                    </div>
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      </div>
-
-                      {/* Mobile Cards */}
-                      <div className="space-y-3 md:hidden">
-                        {floorItems.map((item) => {
-                          const isOut = item.quantity === 0;
-                          const isLow = item.quantity > 0 && item.quantity <= item.lowStockAt;
-                          const swatch = getColorSwatch(item.color);
-                          const fCfg = FLOOR_MAP.get(item.floor);
-                          return (
-                            <div
-                              key={item.id}
-                              className="overflow-hidden rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
-                              style={{
-                                borderLeft: swatch
-                                  ? `5px solid ${swatch.hex}`
-                                  : "5px solid #cbd5e1",
-                              }}
-                            >
-                              <div className="flex items-start justify-between gap-3">
-                                <div className="min-w-0">
-                                  <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
-                                    <span className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-2 py-0.5 font-mono text-[11px] font-bold text-white">
-                                      <MapPin className="h-3 w-3 text-amber-400" />
-                                      {item.rack || "No Rack"}
+                                      {product.engineType}
                                     </span>
-                                    {fCfg && (
-                                      <span
-                                        className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ring-1 ring-inset ${fCfg.badgeClass}`}
-                                      >
-                                        {fCfg.shortLabel}
-                                      </span>
-                                    )}
-                                    <ColorBadge color={item.color} compact />
-                                  </div>
-
-                                  <div className="font-bold text-slate-900">{item.name}</div>
-                                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
-                                    {item.brand && <span>{item.brand}</span>}
-                                    {item.partNumber && (
-                                      <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px]">
-                                        {item.partNumber}
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div className="mt-1 text-xs font-semibold text-slate-700 tabular-nums">
-                                    {formatRupees(item.price)} / {item.unit}
-                                  </div>
+                                  )}
+                                  <span className="rounded-md bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-950">
+                                    {product.name}
+                                  </span>
                                 </div>
-
-                                <div
-                                  className={`shrink-0 rounded-lg px-3 py-1.5 text-center ${
-                                    isOut
-                                      ? "bg-red-50 text-red-700 ring-1 ring-inset ring-red-200"
-                                      : isLow
-                                      ? "bg-amber-50 text-amber-900 ring-1 ring-inset ring-amber-200"
-                                      : "bg-emerald-50 text-emerald-800 ring-1 ring-inset ring-emerald-200"
-                                  }`}
-                                >
-                                  <div className="text-xl font-extrabold leading-none tabular-nums">
-                                    {item.quantity}
-                                  </div>
-                                  <div className="mt-0.5 text-[10px] font-semibold uppercase">
-                                    {isOut ? "Out" : isLow ? "Low" : item.unit}
-                                  </div>
+                                <div className="mt-0.5 text-[11px] font-medium text-slate-500 tabular-nums">
+                                  {product.variants.length} color
+                                  {product.variants.length === 1 ? "" : "s"} · Total:{" "}
+                                  <strong className="text-slate-800">
+                                    {shownTotal} {product.unit}
+                                  </strong>
                                 </div>
                               </div>
 
-                              <div className="mt-3.5 grid grid-cols-[1fr_1fr_auto_auto] gap-2 border-t border-slate-100 pt-3">
+                              <div className="flex items-center gap-1">
                                 <button
                                   type="button"
-                                  disabled={item.quantity === 0}
-                                  onClick={() => openStockModal(item, "SOLD")}
-                                  className="flex items-center justify-center gap-1.5 rounded-lg bg-rose-600 py-2.5 text-xs font-bold text-white disabled:bg-slate-200 disabled:text-slate-400"
+                                  onClick={() => openAddVariantModal(product)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100"
                                 >
-                                  <Minus className="h-4 w-4" />
-                                  Sold
+                                  <Plus className="h-3 w-3" />
+                                  Color
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => openStockModal(item, "ADDED")}
-                                  className="flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 py-2.5 text-xs font-bold text-white"
+                                  onClick={() => openEditProductModal(product)}
+                                  title="Edit product details"
+                                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200/60 hover:text-slate-800"
                                 >
-                                  <Plus className="h-4 w-4" />
-                                  Add Stock
+                                  <Pencil className="h-3.5 w-3.5" />
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => openEditItemModal(item)}
-                                  className="rounded-lg border border-slate-200 px-2.5 text-slate-500"
-                                  aria-label="Edit item"
+                                  onClick={() => handleDeleteProduct(product)}
+                                  title="Delete product"
+                                  className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
                                 >
-                                  <Pencil className="h-4 w-4" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteItem(item)}
-                                  className="rounded-lg border border-slate-200 px-2.5 text-slate-500"
-                                  aria-label="Delete item"
-                                >
-                                  <Trash2 className="h-4 w-4" />
+                                  <Trash2 className="h-3.5 w-3.5" />
                                 </button>
                               </div>
                             </div>
-                          );
-                        })}
-                      </div>
-                    </>
+
+                            {/* Color Variant Rows */}
+                            <div className="divide-y divide-slate-100">
+                              {product.variants.length === 0 ? (
+                                <div className="px-4 py-5 text-center text-xs text-slate-400">
+                                  No colors added yet. Click <strong>+ Color</strong> above.
+                                </div>
+                              ) : (
+                                product.variants.map((v) => {
+                                  const swatch = getColorSwatch(v.color);
+                                  const isOut = v.quantity === 0;
+                                  const isLow = v.quantity > 0 && v.quantity <= v.lowStockAt;
+                                  return (
+                                    <div
+                                      key={v.id}
+                                      className="flex flex-col gap-2 px-3.5 py-2.5 hover:bg-slate-50/70 sm:flex-row sm:items-center sm:justify-between"
+                                      style={{
+                                        borderLeft: swatch
+                                          ? `4px solid ${swatch.hex}`
+                                          : "4px solid #cbd5e1",
+                                      }}
+                                    >
+                                      {/* Left: Color + Rack + Price */}
+                                      <div className="flex min-w-0 flex-wrap items-center gap-2">
+                                        <ColorBadge color={v.color} />
+                                        <span className="inline-flex items-center gap-1 rounded bg-slate-900 px-2 py-0.5 font-mono text-[10px] font-bold text-white">
+                                          <MapPin className="h-2.5 w-2.5 text-amber-400" />
+                                          {v.rack || "—"}
+                                        </span>
+                                        <span className="text-xs font-medium text-slate-500 tabular-nums">
+                                          {formatRupees(v.price)}
+                                        </span>
+                                      </div>
+
+                                      {/* Right: Qty + Sold / Add + Edit/Delete */}
+                                      <div className="flex items-center justify-between gap-2 sm:justify-end">
+                                        <span
+                                          className={`inline-flex min-w-[54px] items-center justify-center rounded-md px-2 py-1 text-xs font-extrabold tabular-nums ${
+                                            isOut
+                                              ? "bg-red-50 text-red-700 ring-1 ring-inset ring-red-200"
+                                              : isLow
+                                              ? "bg-amber-50 text-amber-900 ring-1 ring-inset ring-amber-200"
+                                              : "bg-emerald-50 text-emerald-800 ring-1 ring-inset ring-emerald-200"
+                                          }`}
+                                        >
+                                          {isOut ? "0 · Out" : v.quantity}
+                                        </span>
+
+                                        <div className="flex items-center gap-1">
+                                          <button
+                                            type="button"
+                                            disabled={v.quantity === 0}
+                                            onClick={() => openStockModal(product, v, "SOLD")}
+                                            className="inline-flex items-center gap-0.5 rounded-md bg-rose-600 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-rose-500 disabled:bg-slate-200 disabled:text-slate-400"
+                                          >
+                                            <Minus className="h-3 w-3" />
+                                            Sold
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => openStockModal(product, v, "ADDED")}
+                                            className="inline-flex items-center gap-0.5 rounded-md bg-emerald-600 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-500"
+                                          >
+                                            <Plus className="h-3 w-3" />
+                                            Add
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => openEditVariantModal(product, v)}
+                                            title="Edit color/rack"
+                                            className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-800"
+                                          >
+                                            <Pencil className="h-3.5 w-3.5" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleDeleteVariant(product, v)}
+                                            title="Delete color"
+                                            className="rounded-md p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                                          >
+                                            <Trash2 className="h-3.5 w-3.5" />
+                                          </button>
+                                        </div>
+                                      </div>
+                                    </div>
+                                  );
+                                })
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
                   )}
                 </section>
               );
@@ -885,10 +997,11 @@ export function GodownApp({ initialItems, initialSummary, initialLogs }: GodownA
             <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
               <div>
                 <h2 className="text-base font-bold text-slate-900">
-                  {stockModal.action === "SOLD" ? "Mark Item Sold" : "Add Stock"}
+                  {stockModal.action === "SOLD" ? "Mark Sold" : "Add Stock"}
                 </h2>
                 <p className="text-xs text-slate-500">
-                  {stockModal.item.name} · {stockModal.item.floor} ({stockModal.item.rack})
+                  {formatProductLabel(stockModal.product)} · <strong>{stockModal.variant.color}</strong>{" "}
+                  ({stockModal.variant.rack})
                 </p>
               </div>
               <button
@@ -909,14 +1022,12 @@ export function GodownApp({ initialItems, initialSummary, initialLogs }: GodownA
 
               <div>
                 <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-                  How many {stockModal.item.unit}{" "}
-                  {stockModal.action === "SOLD" ? "sold?" : "to add?"}
+                  Quantity ({stockModal.product.unit})
                 </label>
                 <input
                   type="number"
                   min={1}
-                  max={stockModal.action === "SOLD" ? stockModal.item.quantity : undefined}
-                  step={1}
+                  max={stockModal.action === "SOLD" ? stockModal.variant.quantity : undefined}
                   autoFocus
                   required
                   value={stockQty}
@@ -928,7 +1039,7 @@ export function GodownApp({ initialItems, initialSummary, initialLogs }: GodownA
                     <button
                       key={n}
                       type="button"
-                      disabled={stockModal.action === "SOLD" && n > stockModal.item.quantity}
+                      disabled={stockModal.action === "SOLD" && n > stockModal.variant.quantity}
                       onClick={() => setStockQty(String(n))}
                       className="rounded-lg border border-slate-200 bg-slate-50 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
                     >
@@ -941,7 +1052,7 @@ export function GodownApp({ initialItems, initialSummary, initialLogs }: GodownA
               <div className="flex items-center justify-between rounded-xl bg-slate-50 px-4 py-2.5 text-xs">
                 <span className="text-slate-500">Updated stock:</span>
                 <span className="font-bold text-slate-900 tabular-nums">
-                  {stockModal.item.quantity} →{" "}
+                  {stockModal.variant.quantity} →{" "}
                   <span
                     className={
                       previewNextQty < 0
@@ -951,27 +1062,22 @@ export function GodownApp({ initialItems, initialSummary, initialLogs }: GodownA
                         : "text-emerald-700"
                     }
                   >
-                    {previewNextQty} {stockModal.item.unit}
+                    {previewNextQty} {stockModal.product.unit}
                   </span>
                 </span>
               </div>
 
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">
-                  Note <span className="font-normal text-slate-400">(optional)</span>
-                </label>
-                <input
-                  type="text"
-                  placeholder={
-                    stockModal.action === "SOLD" ? "e.g. Bill #104 / Customer" : "e.g. New shipment"
-                  }
-                  value={stockNote}
-                  onChange={(e) => setStockNote(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none"
-                />
-              </div>
+              <input
+                type="text"
+                placeholder={
+                  stockModal.action === "SOLD" ? "Note (optional, e.g. Bill #104)" : "Note (optional, e.g. Delivery)"
+                }
+                value={stockNote}
+                onChange={(e) => setStockNote(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none"
+              />
 
-              <div className="flex gap-2 pt-1">
+              <div className="flex gap-2">
                 <button
                   type="button"
                   onClick={() => setStockModal(null)}
@@ -982,7 +1088,7 @@ export function GodownApp({ initialItems, initialSummary, initialLogs }: GodownA
                 <button
                   type="submit"
                   disabled={stockSaving}
-                  className={`flex-1 rounded-lg py-2.5 text-sm font-bold text-white shadow-sm disabled:opacity-50 ${
+                  className={`flex-1 rounded-lg py-2.5 text-sm font-bold text-white disabled:opacity-50 ${
                     stockModal.action === "SOLD"
                       ? "bg-rose-600 hover:bg-rose-500"
                       : "bg-emerald-600 hover:bg-emerald-500"
@@ -1000,53 +1106,42 @@ export function GodownApp({ initialItems, initialSummary, initialLogs }: GodownA
         </div>
       )}
 
-      {/* Add / Edit Item Modal */}
-      {itemModalOpen && (
+      {/* Add / Edit Product Modal (supports adding multiple colors at once!) */}
+      {productModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-[1px]">
-          <div className="flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+          <div className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
               <h2 className="text-base font-bold text-slate-900">
-                {editingItem ? "Edit Item" : "Add New Item to Godown"}
+                {editingProduct ? "Edit Product Info" : "Add Product with Colors"}
               </h2>
               <button
                 type="button"
-                onClick={() => setItemModalOpen(false)}
+                onClick={() => setProductModalOpen(false)}
                 className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveItem} className="space-y-4 overflow-y-auto p-5">
-              {formError && (
+            <form onSubmit={handleSaveProduct} className="space-y-4 overflow-y-auto p-5">
+              {pError && (
                 <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
-                  {formError}
+                  {pError}
                 </div>
               )}
 
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">
-                  Item Name *
-                </label>
-                <input
-                  type="text"
-                  required
-                  autoFocus
-                  placeholder="e.g. Activa 6G Front Mudguard"
-                  value={formName}
-                  onChange={(e) => setFormName(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-500/20"
-                />
-              </div>
-
-              {/* Brand + Floor (auto-mapped!) */}
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-700">Brand *</label>
                   <select
-                    value={formBrand}
-                    onChange={(e) => handleBrandChange(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium focus:border-amber-500 focus:outline-none"
+                    value={pBrand}
+                    onChange={(e) => {
+                      setPBrand(e.target.value);
+                      if (e.target.value !== "Other") {
+                        setPFloor(getFloorForBrand(e.target.value));
+                      }
+                    }}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium"
                   >
                     {BRANDS.map((b) => (
                       <option key={b} value={b}>
@@ -1055,12 +1150,13 @@ export function GodownApp({ initialItems, initialSummary, initialLogs }: GodownA
                     ))}
                   </select>
                 </div>
+
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-700">Floor *</label>
                   <select
-                    value={formFloor}
-                    onChange={(e) => setFormFloor(e.target.value as FloorId)}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium focus:border-amber-500 focus:outline-none"
+                    value={pFloor}
+                    onChange={(e) => setPFloor(e.target.value as FloorId)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium"
                   >
                     {FLOORS.map((f) => (
                       <option key={f.id} value={f.id}>
@@ -1069,9 +1165,271 @@ export function GodownApp({ initialItems, initialSummary, initialLogs }: GodownA
                     ))}
                   </select>
                 </div>
+
+                <div className="col-span-2 sm:col-span-1">
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Engine Type
+                  </label>
+                  <select
+                    value={pEngine}
+                    onChange={(e) => setPEngine(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium"
+                  >
+                    {ENGINE_TYPES.map((et) => (
+                      <option key={et} value={et}>
+                        {et}
+                      </option>
+                    ))}
+                    <option value="">None / Universal</option>
+                  </select>
+                </div>
               </div>
 
-              {/* Rack Number + Quantity */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">Model</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Access, Activa, Splendor+"
+                    value={pModel}
+                    onChange={(e) => setPModel(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Part Name *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. Nose, Visor, Mudguard"
+                    value={pName}
+                    onChange={(e) => setPName(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">Unit</label>
+                  <select
+                    value={pUnit}
+                    onChange={(e) => setPUnit(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                  >
+                    {UNITS.map((u) => (
+                      <option key={u} value={u}>
+                        {u}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Multi-color variant picker (only when creating a new product) */}
+              {!editingProduct && (
+                <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-800">
+                      Color Variants ({pDrafts.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const last = pDrafts[pDrafts.length - 1];
+                        setPDrafts((prev) => [
+                          ...prev,
+                          makeDraft("", last?.rack || "Rack 1A", last?.price || "", "0"),
+                        ]);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 ring-1 ring-slate-300 hover:bg-slate-100"
+                    >
+                      <Plus className="h-3 w-3" /> Add Row
+                    </button>
+                  </div>
+
+                  {/* Quick swatch toggles */}
+                  <div className="flex flex-wrap gap-1.5">
+                    {PRODUCT_COLORS.map((c) => {
+                      const active = pDrafts.some(
+                        (d) => d.color.toLowerCase() === c.name.toLowerCase()
+                      );
+                      return (
+                        <button
+                          key={c.name}
+                          type="button"
+                          onClick={() => toggleQuickColorDraft(c.name)}
+                          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition ${
+                            active
+                              ? "border-slate-900 bg-slate-900 text-white"
+                              : "border-slate-200 bg-white text-slate-700 hover:border-slate-400"
+                          }`}
+                        >
+                          <span
+                            className={`h-2.5 w-2.5 rounded-full ${c.ring ? "ring-1 ring-slate-300" : ""}`}
+                            style={{ backgroundColor: c.hex }}
+                          />
+                          {c.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="space-y-2">
+                    {pDrafts.map((d, idx) => (
+                      <div
+                        key={d.key}
+                        className="grid grid-cols-[1.3fr_1fr_0.8fr_0.7fr_auto] items-center gap-2 rounded-lg bg-white p-2 ring-1 ring-slate-200"
+                      >
+                        <input
+                          type="text"
+                          required
+                          placeholder="Color"
+                          value={d.color}
+                          onChange={(e) =>
+                            setPDrafts((prev) =>
+                              prev.map((x, i) => (i === idx ? { ...x, color: e.target.value } : x))
+                            )
+                          }
+                          className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs font-semibold"
+                        />
+                        <input
+                          type="text"
+                          required
+                          placeholder="Rack No."
+                          value={d.rack}
+                          onChange={(e) =>
+                            setPDrafts((prev) =>
+                              prev.map((x, i) => (i === idx ? { ...x, rack: e.target.value } : x))
+                            )
+                          }
+                          className="w-full rounded border border-slate-300 px-2 py-1.5 font-mono text-xs font-bold"
+                        />
+                        <input
+                          type="number"
+                          min={0}
+                          placeholder="Price ₹"
+                          value={d.price}
+                          onChange={(e) =>
+                            setPDrafts((prev) =>
+                              prev.map((x, i) => (i === idx ? { ...x, price: e.target.value } : x))
+                            )
+                          }
+                          className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs tabular-nums"
+                        />
+                        <input
+                          type="number"
+                          min={0}
+                          required
+                          placeholder="Qty"
+                          value={d.quantity}
+                          onChange={(e) =>
+                            setPDrafts((prev) =>
+                              prev.map((x, i) =>
+                                i === idx ? { ...x, quantity: e.target.value } : x
+                              )
+                            )
+                          }
+                          className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs font-bold tabular-nums"
+                        />
+                        <button
+                          type="button"
+                          disabled={pDrafts.length === 1}
+                          onClick={() => setPDrafts((prev) => prev.filter((_, i) => i !== idx))}
+                          className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-30"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">
+                <button
+                  type="button"
+                  onClick={() => setProductModalOpen(false)}
+                  className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={pSaving}
+                  className="rounded-lg bg-slate-900 px-5 py-2 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  {pSaving ? "Saving…" : editingProduct ? "Save Product" : "Save Product & Colors"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Add / Edit Single Color Variant Modal */}
+      {variantModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-[1px]">
+          <div className="w-full max-w-md overflow-hidden rounded-2xl bg-white shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">
+                  {variantModal.variant ? "Edit Color Variant" : "Add Color Variant"}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  {formatProductLabel(variantModal.product)} ({variantModal.product.floor})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setVariantModal(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveVariant} className="space-y-4 p-5">
+              {vError && (
+                <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+                  {vError}
+                </div>
+              )}
+
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-slate-700">Color *</label>
+                <div className="mb-2 flex flex-wrap gap-1.5">
+                  {PRODUCT_COLORS.map((c) => {
+                    const selected = vColor.toLowerCase() === c.name.toLowerCase();
+                    return (
+                      <button
+                        key={c.name}
+                        type="button"
+                        onClick={() => setVColor(c.name)}
+                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                          selected
+                            ? "border-slate-900 bg-slate-900 text-white"
+                            : "border-slate-200 bg-white text-slate-700"
+                        }`}
+                      >
+                        <span
+                          className={`h-2.5 w-2.5 rounded-full ${c.ring ? "ring-1 ring-slate-300" : ""}`}
+                          style={{ backgroundColor: c.hex }}
+                        />
+                        {c.name}
+                      </button>
+                    );
+                  })}
+                </div>
+                <input
+                  type="text"
+                  required
+                  placeholder="Color name (e.g. Matt Blue, Beige)"
+                  value={vColor}
+                  onChange={(e) => setVColor(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold"
+                />
+              </div>
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-700">
@@ -1080,10 +1438,10 @@ export function GodownApp({ initialItems, initialSummary, initialLogs }: GodownA
                   <input
                     type="text"
                     required
-                    placeholder="e.g. Rack 1, R-12"
-                    value={formRack}
-                    onChange={(e) => setFormRack(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm font-bold focus:border-amber-500 focus:outline-none"
+                    placeholder="e.g. Rack 2A"
+                    value={vRack}
+                    onChange={(e) => setVRack(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm font-bold"
                   />
                 </div>
                 <div>
@@ -1094,55 +1452,14 @@ export function GodownApp({ initialItems, initialSummary, initialLogs }: GodownA
                     type="number"
                     min={0}
                     required
-                    value={formQty}
-                    onChange={(e) => setFormQty(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold tabular-nums focus:border-amber-500 focus:outline-none"
+                    value={vQty}
+                    onChange={(e) => setVQty(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold tabular-nums"
                   />
                 </div>
               </div>
 
-              {/* Visual Color Picker */}
-              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
-                <div className="mb-2 flex items-center justify-between">
-                  <label className="text-xs font-semibold text-slate-700">Product Color</label>
-                  <ColorBadge color={formColor} compact />
-                </div>
-                <div className="mb-2.5 flex flex-wrap gap-1.5">
-                  {PRODUCT_COLORS.map((c) => {
-                    const selected = formColor.toLowerCase() === c.name.toLowerCase();
-                    return (
-                      <button
-                        key={c.name}
-                        type="button"
-                        onClick={() => setFormColor(c.name)}
-                        title={c.name}
-                        className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[11px] font-medium transition ${
-                          selected
-                            ? "border-slate-900 bg-slate-900 text-white"
-                            : "border-slate-200 bg-white text-slate-700 hover:border-slate-400"
-                        }`}
-                      >
-                        <span
-                          className={`inline-block h-2.5 w-2.5 rounded-full ${
-                            c.ring ? "ring-1 ring-slate-300" : ""
-                          }`}
-                          style={{ backgroundColor: c.hex }}
-                        />
-                        {c.name}
-                      </button>
-                    );
-                  })}
-                </div>
-                <input
-                  type="text"
-                  placeholder="Or type custom shade (e.g. Candy Red, Heavy Grey) — leave blank if N/A"
-                  value={formColor}
-                  onChange={(e) => setFormColor(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-amber-500 focus:outline-none"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-700">
                     Price (₹)
@@ -1151,56 +1468,10 @@ export function GodownApp({ initialItems, initialSummary, initialLogs }: GodownA
                     type="number"
                     min={0}
                     step="0.01"
-                    placeholder="0"
-                    value={formPrice}
-                    onChange={(e) => setFormPrice(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm tabular-nums focus:border-amber-500 focus:outline-none"
+                    value={vPrice}
+                    onChange={(e) => setVPrice(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm tabular-nums"
                   />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Part Number
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="e.g. HND-MG-01"
-                    value={formPartNo}
-                    onChange={(e) => setFormPartNo(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-amber-500 focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Category
-                  </label>
-                  <select
-                    value={formCategory}
-                    onChange={(e) => setFormCategory(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs focus:border-amber-500 focus:outline-none"
-                  >
-                    {DEFAULT_CATEGORIES.map((c) => (
-                      <option key={c} value={c}>
-                        {c}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">Unit</label>
-                  <select
-                    value={formUnit}
-                    onChange={(e) => setFormUnit(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs focus:border-amber-500 focus:outline-none"
-                  >
-                    {UNITS.map((u) => (
-                      <option key={u} value={u}>
-                        {u}
-                      </option>
-                    ))}
-                  </select>
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-700">
@@ -1209,27 +1480,39 @@ export function GodownApp({ initialItems, initialSummary, initialLogs }: GodownA
                   <input
                     type="number"
                     min={0}
-                    value={formLowAt}
-                    onChange={(e) => setFormLowAt(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs tabular-nums focus:border-amber-500 focus:outline-none"
+                    value={vLowAt}
+                    onChange={(e) => setVLowAt(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Part #
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Optional"
+                    value={vPartNo}
+                    onChange={(e) => setVPartNo(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs"
                   />
                 </div>
               </div>
 
-              <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">
+              <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setItemModalOpen(false)}
-                  className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+                  onClick={() => setVariantModal(null)}
+                  className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  disabled={formSaving}
-                  className="rounded-lg bg-slate-900 px-5 py-2 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+                  disabled={vSaving}
+                  className="rounded-lg bg-slate-900 px-5 py-2 text-sm font-bold text-white disabled:opacity-50"
                 >
-                  {formSaving ? "Saving…" : editingItem ? "Save Changes" : "Add Item"}
+                  {vSaving ? "Saving…" : variantModal.variant ? "Save Changes" : "Add Color"}
                 </button>
               </div>
             </form>
@@ -1237,7 +1520,7 @@ export function GodownApp({ initialItems, initialSummary, initialLogs }: GodownA
         </div>
       )}
 
-      {/* Recent Activity History Modal */}
+      {/* History Modal */}
       {logOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-[1px]">
           <div className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
@@ -1266,7 +1549,7 @@ export function GodownApp({ initialItems, initialSummary, initialLogs }: GodownA
                       <div className="flex items-center gap-2">
                         <ActionBadge action={log.action} />
                         <span className="truncate text-sm font-semibold text-slate-900">
-                          {log.itemName}
+                          {log.label}
                         </span>
                       </div>
                       <div className="mt-0.5 text-[11px] text-slate-500">
@@ -1299,21 +1582,17 @@ export function GodownApp({ initialItems, initialSummary, initialLogs }: GodownA
   );
 }
 
-function ColorBadge({ color, compact = false }: { color: string; compact?: boolean }) {
+function ColorBadge({ color }: { color: string }) {
   const swatch = getColorSwatch(color);
   if (!color.trim() || !swatch) {
-    return compact ? null : <span className="text-xs text-slate-400">—</span>;
+    return <span className="text-xs text-slate-400">—</span>;
   }
   return (
-    <span
-      className={`inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white font-semibold text-slate-700 ${
-        compact ? "px-2 py-0.5 text-[10px]" : "px-2.5 py-1 text-xs"
-      }`}
-    >
+    <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2 py-0.5 text-xs font-semibold text-slate-800">
       <span
-        className={`inline-block shrink-0 rounded-full ${
-          compact ? "h-2.5 w-2.5" : "h-3 w-3"
-        } ${swatch.ring ? "ring-1 ring-slate-300" : ""}`}
+        className={`inline-block h-2.5 w-2.5 shrink-0 rounded-full ${
+          swatch.ring ? "ring-1 ring-slate-300" : ""
+        }`}
         style={{ backgroundColor: swatch.hex }}
       />
       {color}

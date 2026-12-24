@@ -1,25 +1,36 @@
 export type StockAction = "SOLD" | "ADDED" | "NEW" | "EDITED";
 
-export interface ItemRecord {
+export interface VariantRecord {
   id: number;
-  name: string;
-  partNumber: string;
-  brand: string;
-  floor: string;
-  category: string;
-  rack: string;
+  productId: number;
   color: string;
-  unit: string;
+  partNumber: string;
+  rack: string;
   price: number;
   quantity: number;
   lowStockAt: number;
   updatedAt: string;
 }
 
+export interface ProductWithVariants {
+  id: number;
+  floor: string;
+  brand: string;
+  model: string;
+  engineType: string;
+  name: string;
+  unit: string;
+  totalQty: number;
+  lowStockCount: number;
+  outOfStockCount: number;
+  variants: VariantRecord[];
+  updatedAt: string;
+}
+
 export interface StockLogRecord {
   id: number;
-  itemId: number | null;
-  itemName: string;
+  variantId: number | null;
+  label: string;
   action: StockAction;
   quantity: number;
   balanceAfter: number;
@@ -28,13 +39,20 @@ export interface StockLogRecord {
 }
 
 export interface InventorySummary {
-  totalItems: number;
+  totalProducts: number;
+  totalVariants: number;
   totalUnits: number;
   lowStockCount: number;
   outOfStockCount: number;
   floorCounts: {
     floor: string;
-    items: number;
+    products: number;
+    variants: number;
+    units: number;
+  }[];
+  engineCounts: {
+    engineType: string;
+    products: number;
     units: number;
   }[];
 }
