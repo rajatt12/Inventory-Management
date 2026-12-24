@@ -5,8 +5,10 @@ export interface ItemRecord {
   name: string;
   partNumber: string;
   brand: string;
+  floor: string;
   category: string;
   rack: string;
+  color: string;
   unit: string;
   price: number;
   quantity: number;
@@ -30,4 +32,9 @@ export interface InventorySummary {
   totalUnits: number;
   lowStockCount: number;
   outOfStockCount: number;
+  floorCounts: {
+    floor: string;
+    items: number;
+    units: number;
+  }[];
 }

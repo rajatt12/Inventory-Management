@@ -1,5 +1,6 @@
 import type { Row } from "@libsql/client";
 import { getDb } from "@/db";
+import { FLOORS } from "@/lib/catalog";
 import type { InventorySummary, ItemRecord, StockAction, StockLogRecord } from "@/types";
 
 function mapItem(r: Row): ItemRecord {
@@ -8,8 +9,10 @@ function mapItem(r: Row): ItemRecord {
     name: String(r.name),
     partNumber: String(r.part_number ?? ""),
     brand: String(r.brand ?? ""),
+    floor: String(r.floor ?? "1st Floor"),
     category: String(r.category ?? "General"),
     rack: String(r.rack ?? ""),
+    color: String(r.color ?? ""),
     unit: String(r.unit ?? "pcs"),
     price: Number(r.price ?? 0),
     quantity: Number(r.quantity ?? 0),
@@ -20,7 +23,9 @@ function mapItem(r: Row): ItemRecord {
 
 export async function getItems(): Promise<ItemRecord[]> {
   const db = await getDb();
-  const res = await db.execute("SELECT * FROM items ORDER BY name ASC");
+  const res = await db.execute(
+    "SELECT * FROM items ORDER BY floor ASC, rack ASC, name ASC"
+  );
   return res.rows.map(mapItem);
 }
 
@@ -38,10 +43,20 @@ export function getSummary(items: ItemRecord[]): InventorySummary {
   let lowStockCount = 0;
   let outOfStockCount = 0;
 
+  const floorTotals = new Map<string, { items: number; units: number }>();
+  for (const f of FLOORS) {
+    floorTotals.set(f.id, { items: 0, units: 0 });
+  }
+
   for (const item of items) {
     totalUnits += item.quantity;
     if (item.quantity === 0) outOfStockCount += 1;
     else if (item.quantity <= item.lowStockAt) lowStockCount += 1;
+
+    const bucket = floorTotals.get(item.floor) ?? { items: 0, units: 0 };
+    bucket.items += 1;
+    bucket.units += item.quantity;
+    floorTotals.set(item.floor, bucket);
   }
 
   return {
@@ -49,6 +64,11 @@ export function getSummary(items: ItemRecord[]): InventorySummary {
     totalUnits,
     lowStockCount,
     outOfStockCount,
+    floorCounts: FLOORS.map((f) => ({
+      floor: f.id,
+      items: floorTotals.get(f.id)?.items ?? 0,
+      units: floorTotals.get(f.id)?.units ?? 0,
+    })),
   };
 }
 

@@ -7,8 +7,10 @@ const updateItemSchema = z.object({
   name: z.string().trim().min(2, "Item name is required.").max(140).optional(),
   partNumber: z.string().trim().max(60).optional(),
   brand: z.string().trim().max(60).optional(),
+  floor: z.enum(["1st Floor", "2nd Floor", "3rd Floor"]).optional(),
   category: z.string().trim().min(1).max(50).optional(),
-  rack: z.string().trim().max(50).optional(),
+  rack: z.string().trim().min(1, "Rack number is required.").max(50).optional(),
+  color: z.string().trim().max(40).optional(),
   unit: z.string().trim().min(1).max(20).optional(),
   price: z.coerce.number().min(0).optional(),
   quantity: z.coerce.number().int().min(0).optional(),
@@ -52,8 +54,10 @@ export async function PATCH(
       if (d.name !== undefined) fields.name = d.name;
       if (d.partNumber !== undefined) fields.part_number = d.partNumber;
       if (d.brand !== undefined) fields.brand = d.brand;
+      if (d.floor !== undefined) fields.floor = d.floor;
       if (d.category !== undefined) fields.category = d.category;
       if (d.rack !== undefined) fields.rack = d.rack;
+      if (d.color !== undefined) fields.color = d.color;
       if (d.unit !== undefined) fields.unit = d.unit;
       if (d.price !== undefined) fields.price = d.price;
       if (d.quantity !== undefined) fields.quantity = d.quantity;
